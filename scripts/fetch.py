@@ -29,6 +29,7 @@ Usage: python -I scripts/fetch.py <out-dir>    (needs the Copernicus logins, fro
 
 import datetime as dt
 import json
+import os
 import math
 import pathlib
 import shutil
@@ -45,6 +46,13 @@ import numpy as np
 OUT = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".cache/live")
 OCEAN = "cmems_mod_glo_phy-thetao_anfc_0.083deg_P1D-m"
 WAVES = "cmems_mod_glo_wav_anfc_0.083deg_PT3H-i"
+# The outage test (the site's docs/LAUNCH.md section 2): a run by hand can read one product with a wrong id, so it fails
+# for real and the run must keep that product's last good values, mark it failed and open an issue.
+_BREAK = os.environ.get("BREAK_PRODUCT", "none")
+if _BREAK == "ocean":
+    OCEAN += "-outage-test"
+elif _BREAK == "waves":
+    WAVES += "-outage-test"
 DAYS_BACK = 2  # the simulation day and one analysis day, for "how has it changed"
 SST_BOUNDS = (-2.5, 36.0)
 HS_BOUNDS = (0.0, 25.0)
@@ -463,7 +471,7 @@ def stations():
     """Daily mean discharge at the curated gauge stations (phase 8 step 7), observed values with each provider's own
     status: USGS approval status (Provisional or Approved) and qualifiers, and the Environment Agency's quality flag
     (Good, Unchecked, Estimated, Suspect and so on) and completeness. Units as the provider publishes them. A station
-    that fails this run keeps no values; more than a quarter failing fails the product."""
+    that fails this run keeps its previous values; more than a quarter failing fails the product."""
     since = (NOW - dt.timedelta(days=STATION_DAYS)).date().isoformat()
     out, missing = {}, {}
     for st in STATIONS:
@@ -493,8 +501,12 @@ def stations():
             if not series:
                 raise ValueError(f"no values since {since}")
             out[st["id"]] = {"unit": s["unit"], "kind": "observed", "series": series}
-        except Exception as e:  # noqa: BLE001 - one station's bad answer leaves that station without values this run
-            missing[st["id"]] = str(e)[:160]
+        except Exception as e:  # noqa: BLE001 - one station's bad answer keeps that station's last good values
+            # Its previous series, with its own dates, rather than none for a day (audit of 29 November 2026).
+            kept = prev.get("products", {}).get("stations", {}).get("stations", {}).get(st["id"])
+            if kept:
+                out[st["id"]] = kept
+            missing[st["id"]] = (("kept the previous values: " if kept else "") + str(e))[:160]
         time.sleep(0.3)
     if len(missing) > 0.25 * len(STATIONS):
         raise ValueError(f"{len(missing)} stations failed: {missing}")
