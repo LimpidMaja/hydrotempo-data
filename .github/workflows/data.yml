@@ -10,9 +10,20 @@ name: Live data
 # exact commits, and only the live/ folder is published.
 on:
   schedule:
-    # After the wave model's 12 UTC run is out, as the site's data job ran before (13:23 UTC).
+    # 13:23 UTC. The wave model's 12 UTC run is not out yet then, so each run reads that day's 00 UTC wave run (the
+    # site judges the waves stale after 48 hours for this reason).
     - cron: '23 13 * * *'
   workflow_dispatch:
+    inputs:
+      break_product:
+        description: 'Outage test (docs/LAUNCH.md section 2 of the site): read this product with a wrong id, so it fails and keeps its last good values'
+        type: choice
+        options: [none, ocean, waves]
+        default: none
+      first_run:
+        description: 'No published data exists yet (the very first run): start from nothing instead of stopping'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,7 +57,12 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Restore the last published data
         run: |
-          if curl -fsSL --retry 3 "$SITE/live.tar.gz" -o last.tar.gz; then tar xzf last.tar.gz; else mkdir -p live; fi
+          # Without the last published data a failed product would have nothing to keep, and this run would publish
+          # it as missing: stop instead, so the published data stays as it is (audit of 29 November 2026). Only the
+          # very first run, by hand, starts from nothing.
+          if curl -fsSL --retry 5 --retry-all-errors "$SITE/live.tar.gz" -o last.tar.gz; then tar xzf last.tar.gz
+          elif [ "${{ inputs.first_run }}" = "true" ]; then mkdir -p live
+          else echo "::error::The last published data could not be downloaded: not publishing."; exit 1; fi
       - name: Fetch and validate
         id: fetch
         env:
@@ -54,6 +70,7 @@ jobs:
           COPERNICUSMARINE_SERVICE_PASSWORD: ${{ secrets.COPERNICUSMARINE_SERVICE_PASSWORD }}
           CDSE_USERNAME: ${{ secrets.CDSE_USERNAME }}
           CDSE_PASSWORD: ${{ secrets.CDSE_PASSWORD }}
+          BREAK_PRODUCT: ${{ inputs.break_product || 'none' }}
         run: python -I scripts/fetch.py live
       - name: Build the Pages site
         # Runs even when one product failed: the others' fresh values and the kept ones are published.
@@ -72,12 +89,12 @@ jobs:
         with:
           path: site
           retention-days: 1
-      - name: Open an issue when a product fails
-        if: failure() && steps.fetch.outcome == 'failure'
+      - name: Open an issue when a product fails or the last data cannot be restored
+        if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh issue create --title "Data job: a product failed" --body "The daily data job failed validation or could not reach a source for at least one product. The last good values were kept with their real times. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          gh issue create --title "Data job: a product failed" --body "The daily data job failed validation, could not reach a source for at least one product, or could not restore the last published data (then nothing was published). The last good values were kept with their real times. Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
   # Its own job: in the same job as the upload, the deploy once looked for the artifact before it was listed (the
   # first run, 9 November 2026).
