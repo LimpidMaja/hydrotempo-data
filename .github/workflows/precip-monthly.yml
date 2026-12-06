@@ -1,0 +1,73 @@
+name: Monthly ERA5 rain and snow
+
+on:
+  schedule:
+    # Wait until mid-month for the previous month's ERA5 monthly means.
+    - cron: '17 06 16 * *'
+  workflow_dispatch:
+    inputs:
+      through:
+        description: Last complete month to fetch (YYYY-MM). Blank uses the previous month.
+        type: string
+        required: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: era5-monthly
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install cdsapi==0.7.7 numpy==2.5.4 xarray==2026.9.0 h5netcdf==1.8.2 h5py==3.16.0
+      - run: python -m unittest discover -s tests -p test_precip_monthly.py
+      - name: Restore the last published ERA5 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          previous="$RUNNER_TEMP/precip-previous.json.gz"
+          tag=$(gh api --paginate 'repos/LimpidMaja/hydrotempo-data/releases?per_page=100' \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name | select(test("^era5-precip-1940-[0-9]{4}-(0[1-9]|1[0-2])$"))' \
+            | sort | tail -n 1)
+          if [ -n "$tag" ]; then
+            curl -fsSL --retry 3 "https://github.com/LimpidMaja/hydrotempo-data/releases/download/$tag/precip-release.json.gz" -o "$previous"
+          else
+            cp inputs/precip/precip-seed.json.gz "$previous"
+          fi
+      - name: Fetch and validate new complete months
+        env:
+          CDSAPI_KEY: ${{ secrets.CDSAPI_KEY }}
+          THROUGH: ${{ inputs.through }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ -n "$THROUGH" ]; then args+=(--last "$THROUGH"); fi
+          python -I scripts/precip_monthly.py "$RUNNER_TEMP/precip-previous.json.gz" inputs/precip/weights.npz \
+            "$RUNNER_TEMP/precip-release.json.gz" --seed inputs/precip/precip-seed.json.gz "${args[@]}"
+      - name: Publish the validated release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          asset="$RUNNER_TEMP/precip-release.json.gz"
+          if [ ! -s "$asset" ]; then exit 0; fi
+          tag=$(gzip -dc "$asset" | jq -er '.manifest | fromjson | .release')
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null); then
+            [ "$draft" = true ] || { echo "::error::Release $tag is already published"; exit 1; }
+          else
+            gh release create "$tag" --draft --target "$GITHUB_SHA" --title "$tag" \
+              --notes 'Monthly ERA5 country aggregates. See the dataset and download hashes in the bundle manifest.'
+          fi
+          gh release upload "$tag" "$asset" --clobber
+          gh release edit "$tag" --draft=false --latest

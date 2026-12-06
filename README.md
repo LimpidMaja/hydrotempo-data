@@ -42,3 +42,9 @@ step, and the scripts never print them.
 Run locally: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`, then
 `.venv/bin/python -I scripts/fetch.py live` with `COPERNICUSMARINE_SERVICE_USERNAME`, `COPERNICUSMARINE_SERVICE_PASSWORD`
 (or a `copernicusmarine login`), `CDSE_USERNAME` and `CDSE_PASSWORD` set.
+
+## Monthly rain and snow
+
+The protected [monthly ERA5 workflow](.github/workflows/precip-monthly.yml) runs on the 16th of each month, or by hand for a complete month. It appends the missing months to the last published release using the frozen country weights in `inputs/precip/`. The matching seed covers January 1940 through October 2026. A failed download or validation keeps the latest published release available to Hydrotempo. Each successful update publishes a separate GitHub release with a checksummed manifest, the source download hashes and every country record. The site's daily build imports that release before building the pages.
+
+Source: [ERA5 monthly averaged data on single levels](https://doi.org/10.24381/cds.f17050d7), Copernicus Climate Change Service (C3S), produced by ECMWF, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Recent data may be preliminary ERA5T. The release manifest records the CDS version where the NetCDF file identifies it. Historical revisions and annual map tiles are handled by the site's local data builds. For a revised baseline, rebuild through the latest published month and update both the site's bundled history and the exported seed and weights. The job rejects an incompatible newer release. The monthly job uses `CDSAPI_KEY` from the main-only `github-pages` environment.
